@@ -461,6 +461,68 @@ function omittedTaskInBatch(userMessage: string, title: string) {
   );
 }
 
+function blocksTaskWrite(wording: string, requireExplicitQuestion = false) {
+  // A quoted task name can itself contain a question or a negative instruction.
+  const request = wording.replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*"/gu, "");
+  return (
+    /^(?:小明[,，])?(?:请|我想问|我想知道|我)?(?:(?:先|暂时)?(?:(?:不要|别)(?!忘)|不用|不必)|如果|假设|要是|比如|例如|举例)/u.test(
+      request,
+    ) ||
+    /(?:不要(?!忘)|别(?!忘)|不用|不必|不想|先不|暂时不|暂不)(?:先|再|现在|马上|急着|帮我|替我|给我|去|被)*(?:(?:把|将)(?:它|这条|那条|这个|那个)?)?(?:删|移除|划掉|去掉|移走|完成|标记|改|清除|恢复|新增|添加)/u.test(
+      request,
+    ) ||
+    /^(?:我)?(?:想知道|想了解)|^(?:请问|我想问(?:一下)?|问一下)?(?:怎么|如何|怎样)/u.test(
+      request,
+    ) ||
+    /^(?:小明[,，])?(?:请问|我想问(?:一下)?|问一下)[,，]?(?!(?:能|可以|可不可以|帮我|替我|给我|麻烦))/u.test(
+      request,
+    ) ||
+    /^(?:小明[,，])?(?:请|麻烦|能否|能不能|能|可以)?(?:帮我|替我|给我)?(?:告诉我|查询|查一下|查看|看看|看一下)/u.test(
+      request,
+    ) ||
+    /(?:了吗|了没有|过吗|过了没|完成没|删没删|会怎样|会怎么样|会发生什么|有什么(?:后果|影响))(?=$|[?？。,，;；!！])/u.test(
+      request,
+    ) ||
+    /(?:是否|是不是|有没有)(?:已经|刚刚|被|没|未|有)*(?:完成|做完|删除|删掉|新增|添加|恢复|改好|修改)/u.test(
+      request,
+    ) ||
+    (/(?:吗[？?。]*|[？?]+)$/u.test(request) &&
+      (requireExplicitQuestion ||
+        /删|改|移除|调整|去掉|清除|设置|调到|提前|推迟|完成|添加|新增|恢复/u.test(request)) &&
+      !/^(?:小明[，,])?(?:请|麻烦|帮我|替我|给我|能|可以|可不可以|是否可以)/u.test(request) &&
+      !/吧[？?。]*$/u.test(request))
+  );
+}
+
+const deleteWording = /删除|删掉|删了|删吧|^删|移除|划掉|去掉|拿掉|删$/u;
+const reminderWording = /(?:记得|记(?:一下|下|一条)|(?:别|不要)忘了?|提醒我)(?:要)?/u;
+
+function requestsCompletion(wording: string, outsideTitle: string) {
+  return (
+    !reminderWording.test(outsideTitle) &&
+    !/(?:还没(?:有)?|尚未|没有)(?:完成|做完|办完|搞定)/u.test(outsideTitle) &&
+    (completionClause(wording) !== undefined || /完成|做完|办完|搞定/u.test(outsideTitle))
+  );
+}
+
+function createTitleAgrees(wording: string, title: string) {
+  const name = normalizeTitle(title);
+  const index = wording.indexOf(name);
+  if (index >= 0) {
+    const before = wording.slice(0, index);
+    return !/(?:不要(?!忘)|别(?!忘)|不用|不必|不想|先不|暂时不|暂不)(?:再|去|要)*[「『“"]?$/u.test(
+      before,
+    );
+  }
+
+  // Keep spoken requests such as “等会儿记得给牛奶退了” grounded in both action and object.
+  const reminder = reminderWording.exec(wording);
+  if (!reminder) return false;
+  const phrase = wording.slice(reminder.index + reminder[0].length).split(/[,，。;；!?！？]/u)[0]!;
+  const requested = completionClause(phrase) ?? phrase.replace(/^把/u, "");
+  return reorderedCompletionObject(name, requested) !== undefined;
+}
+
 function numberedTasks(entries: Pick<Task, "id" | "title" | "done">[], showIds = true) {
   return entries
     .map((item) => "• " + describeTask(item) + (showIds ? " #" + item.id : ""))
@@ -490,8 +552,10 @@ function runTool(
   previousAssistant?: string,
   scope?: string,
 ): string | ChatReply {
+  const wording = normalizeTitle(userMessage);
   if (name === "reopen_task") {
-    const message = normalizeTitle(userMessage);
+    const message = wording;
+    if (blocksTaskWrite(message)) return noActionReplies.no_change;
     const entries = tasks.list();
     const explicit = message.replace(/[「」『』“”"]/gu, "");
     if (
@@ -604,24 +668,13 @@ function runTool(
 
   if (name === "recommend_tasks") return todayPlan(tasks.list(), localDate(now));
 
-  const wording = normalizeTitle(userMessage);
-  const asksAboutChange =
-    /^(?:我)?(?:想知道|想了解)|^(?:请问|我想问(?:一下)?|问一下)?(?:怎么|如何|怎样)/u.test(
-      wording,
-    ) ||
-    /(?:了吗|了没有|过吗|过了没|会怎样|会怎么样|会发生什么|有什么(?:后果|影响))[？?。]*$/u.test(
-      wording,
-    ) ||
-    (/(?:吗[？?。]*|[？?]+)$/u.test(wording) &&
-      /删|改|移除|调整|去掉|清除|设置|调到|提前|推迟/u.test(wording) &&
-      !/^(?:小明[，,])?(?:请|麻烦|帮我|替我|给我|能|可以|可不可以|是否可以)/u.test(wording) &&
-      !/吧[？?。]*$/u.test(wording));
   if (
     name !== "reply_without_action" &&
-    (/^(?:请|我想问|我想知道|我)?(?:(?:先|暂时)?(?:(?:不要|别)(?!忘)|不用|不必)|如果|假设|要是|比如|例如|举例)/u.test(
+    name !== "manage_subtask" &&
+    blocksTaskWrite(
       wording,
-    ) ||
-      ((name === "update_task" || name === "delete_task") && asksAboutChange))
+      name === "complete_task" || name === "create_task" || name === "create_tasks",
+    )
   ) {
     return noActionReplies.no_change;
   }
@@ -629,6 +682,9 @@ function runTool(
   if (name === "create_task") {
     const input = createArguments.safeParse(args);
     if (!input.success) return "请提供 1 至 200 个字符的待办标题，并核对日期或标签。";
+    if (!createTitleAgrees(wording, input.data.title)) {
+      return "请说清要记录的任务标题，这次没有添加。";
+    }
     if (omittedTaskInBatch(userMessage, input.data.title)) {
       return "这句话里可能有不止一项待办。请按顺序说清每项名称，这次没有添加。";
     }
@@ -759,8 +815,20 @@ function runTool(
         ? describeDetails(target) + "\n" + numberedTasks(children, !scope)
         : "「" + target.title + "」还没有子任务。";
     }
-    if (!subtask || !normalizeTitle(userMessage).includes(normalizeTitle(subtask)))
+    if (blocksTaskWrite(wording, action === "complete" || action === "add"))
+      return noActionReplies.no_change;
+    if (!subtask || !wording.includes(normalizeTitle(subtask)))
       return "请提供子任务的完整标题或 #编号。";
+    const request = wording
+      .replace(normalizeTitle(parent), "")
+      .replace(normalizeTitle(subtask), "");
+    if (
+      (action === "add" && !/新增|添加|加|新建|创建|记录|记下|拆分|拆成/u.test(request)) ||
+      (action === "delete" && !deleteWording.test(request)) ||
+      (action === "complete" && !requestsCompletion(wording, request))
+    ) {
+      return noActionReplies.no_change;
+    }
     const matches = action === "add" ? [] : exactTargets(children, subtask, userMessage);
     if (!matches) return "请提供子任务的完整标题或 #编号。";
     if (action !== "add" && !matches.length) return "找不到该父任务下的子任务。";
@@ -819,10 +887,7 @@ function runTool(
   const reference = normalizeTitle(input.data.reference);
   if (scope && name === "delete_task") {
     const request = message.replace(reference, "");
-    if (
-      !/删除|删掉|删了|删吧|^删|移除|划掉|去掉|拿掉|删$/u.test(request) ||
-      /截止|到期日|优先级|工作量/u.test(request)
-    )
+    if (!deleteWording.test(request) || /截止|到期日|优先级|工作量/u.test(request))
       return "请明确说要删除哪条待办。只清除截止日期时，可以说「清除这条任务的截止日」。";
   }
   const referenceIndex = message.indexOf(reference);
@@ -841,6 +906,16 @@ function runTool(
     !/删|移除|划掉|去掉|拿掉/u.test(message)
   ) {
     return "你是想把这件事标记为已完成吗？";
+  }
+  const followUpCompletion =
+    /请确认要标记完成的任务。|请选择要标记完成的任务。/u.test(previousAssistant ?? "") &&
+    (message === reference || message === "选择" + reference);
+  if (
+    name === "complete_task" &&
+    !followUpCompletion &&
+    !requestsCompletion(message, message.replace(reference, ""))
+  ) {
+    return noActionReplies.no_change;
   }
   const entries = tasks.list();
   if (scope && name === "delete_task" && namesMultipleTasks(entries, message))

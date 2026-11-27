@@ -99,7 +99,7 @@ export default function App() {
   useEffect(() => {
     void refresh();
     return () => activeRead.current?.abort();
-  }, [refresh]);
+  }, [conversationDay, refresh]);
 
   useEffect(() => {
     const modal = dialog.current;

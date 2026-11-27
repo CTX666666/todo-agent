@@ -426,3 +426,91 @@ test("模型误把查询、假设或多目标指令当成单条写入时保持�
   const removed = await chat("能帮我删掉" + second + "吗", "delete_task", { reference: second });
   assert.match(removed.reply, /已删除/u);
 });
+
+test("误选写入工具时，否定、状态询问和无关新增均不改任务文件", async (t) => {
+  const { tasks, chat, filename } = await setup(t);
+  const parent = tasks.create("出差");
+  tasks.changeSubtask(parent.id, { action: "add", title: "订票" });
+  tasks.create("买牛奶");
+  const before = await readFile(filename);
+  for (const [text, name, args] of [
+    ["买牛奶别删", "delete_task", { reference: "买牛奶" }],
+    ["买牛奶暂时不删", "delete_task", { reference: "买牛奶" }],
+    ["买牛奶完成了吗？", "complete_task", { reference: "买牛奶" }],
+    ["买牛奶是不是完成了", "complete_task", { reference: "买牛奶" }],
+    [
+      "出差的子任务订票删了吗？",
+      "manage_subtask",
+      { action: "delete", parent: "出差", subtask: "订票" },
+    ],
+    [
+      "出差的子任务订票先别完成",
+      "manage_subtask",
+      { action: "complete", parent: "出差", subtask: "订票" },
+    ],
+    ["买牛奶删了吗？我想确认一下", "delete_task", { reference: "买牛奶" }],
+    ["买牛奶别帮我把它删掉", "delete_task", { reference: "买牛奶" }],
+    ["帮我记一下买牛奶", "complete_task", { reference: "买牛奶" }],
+    [
+      "查看出差的子任务订票",
+      "manage_subtask",
+      {
+        action: "delete",
+        parent: "出差",
+        subtask: "订票",
+      },
+    ],
+    [
+      "出差的子任务订票尚未完成",
+      "manage_subtask",
+      {
+        action: "complete",
+        parent: "出差",
+        subtask: "订票",
+      },
+    ],
+    ["洗衣服是什么任务？", "create_task", { title: "洗衣服" }],
+    ["能告诉我洗衣服是什么任务吗", "create_task", { title: "洗衣服" }],
+    ["请问洗衣服是什么任务", "create_task", { title: "洗衣服" }],
+    [
+      "查看出差的子任务退酒店",
+      "manage_subtask",
+      {
+        action: "add",
+        parent: "出差",
+        subtask: "退酒店",
+      },
+    ],
+    ["帮我记一下洗衣服", "create_task", { title: "买洗衣液" }],
+    ["帮我记一下洗衣服，不要买洗衣液", "create_task", { title: "买洗衣液" }],
+  ] as const) {
+    const answer = await chat(text, name, args);
+    assert.equal(answer.confirmation, undefined, text);
+    assert.equal(answer.change, undefined, text);
+    assert.deepEqual(await readFile(filename), before, text);
+  }
+  const list = await chat("请问出差有哪些子任务？", "manage_subtask", {
+    action: "list",
+    parent: "出差",
+  });
+  assert.match(list.reply, /订票/u);
+  assert.deepEqual(await readFile(filename), before);
+  assert.match(
+    (await chat("帮我记下「不要删除原文件」", "create_task", { title: "不要删除原文件" })).reply,
+    /已添加待办「不要删除原文件」/u,
+  );
+  assert.match(
+    (await chat("等会儿记得给牛奶退了", "create_task", { title: "退牛奶" })).reply,
+    /已添加待办「退牛奶」/u,
+  );
+  assert.match(
+    (
+      await chat("能帮我完成出差的子任务订票吗？", "manage_subtask", {
+        action: "complete",
+        parent: "出差",
+        subtask: "订票",
+      })
+    ).reply,
+    /已完成/u,
+  );
+});
