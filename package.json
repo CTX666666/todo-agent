@@ -13,7 +13,8 @@
     "fmt:check": "oxfmt --check .",
     "lint": "oxlint .",
     "lint:fix": "oxlint --fix .",
-    "predev": "npm run build"
+    "predev": "npm run build",
+    "prestart": "node --input-type=commonjs -e \"if (!require('node:fs').existsSync('dist/chat.js')) require('node:child_process').execSync('npm run build', { stdio: 'inherit' })\""
   },
   "dependencies": {
     "express": "^5.3.0",

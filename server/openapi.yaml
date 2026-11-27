@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
-  title: 小明智能体任务 API
-  version: 1.0.0
+  title: 小明智能体聊天与任务 API
+  version: 1.2.0
 servers:
   - url: http://127.0.0.1:3000
 paths:
@@ -16,10 +16,19 @@ paths:
             application/json:
               schema:
                 type: array
-                items: { $ref: "#/components/schemas/Task" }
+                items:
+                  $ref: "#/components/schemas/Task"
+          headers:
+            X-Local-Date:
+              description: 服务本地的当前日期，用于当日到期与逾期展示
+              schema:
+                type: string
+                format: date
     post:
       operationId: createTask
       summary: 创建一条未完成任务
+      parameters:
+        - $ref: "#/components/parameters/TaskScope"
       requestBody:
         required: true
         content:
@@ -27,25 +36,55 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [title]
+              required:
+                - title
               properties:
-                title: { $ref: "#/components/schemas/Title" }
+                title:
+                  $ref: "#/components/schemas/Title"
+                dueDate:
+                  anyOf:
+                    - type: string
+                      format: date
+                    - type: "null"
+                  description: 日历日期。null 清除截止日。
+                priority:
+                  type: string
+                  enum:
+                    - high
+                    - medium
+                    - low
+                effort:
+                  type: string
+                  enum:
+                    - small
+                    - medium
+                    - large
       responses:
         "201":
           description: 新建的任务
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/Task" }
-        "400": { $ref: "#/components/responses/BadRequest" }
+              schema:
+                $ref: "#/components/schemas/TaskWriteResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          description: 清单中已有同名任务（包括已完成）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /api/tasks/{id}:
     parameters:
+      - $ref: "#/components/parameters/TaskScope"
       - name: id
         in: path
         required: true
-        schema: { type: string }
+        schema:
+          type: string
     patch:
       operationId: updateTask
-      summary: 修改标题或完成状态
+      summary: 修改标题、完成状态、截止日或任务标签
       requestBody:
         required: true
         content:
@@ -55,25 +94,398 @@ paths:
               minProperties: 1
               additionalProperties: false
               properties:
-                title: { $ref: "#/components/schemas/Title" }
-                done: { type: boolean }
+                title:
+                  $ref: "#/components/schemas/Title"
+                done:
+                  type: boolean
+                dueDate:
+                  anyOf:
+                    - type: string
+                      format: date
+                    - type: "null"
+                  description: 日历日期。null 清除截止日。
+                priority:
+                  description: null 清除优先级
+                  enum:
+                    - high
+                    - medium
+                    - low
+                    - null
+                effort:
+                  description: null 清除工作量
+                  enum:
+                    - small
+                    - medium
+                    - large
+                    - null
       responses:
         "200":
           description: 更新后的任务
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/Task" }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "404": { $ref: "#/components/responses/NotFound" }
+              schema:
+                $ref: "#/components/schemas/TaskWriteResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: 新标题已被使用，或父任务仍有未完成的子任务
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     delete:
       operationId: deleteTask
-      summary: 删除一条任务
+      summary: 删除父任务及子任务。有未完成子任务时先取得显式确认
       responses:
+        "200":
+          description: 携带 X-Task-Scope 时返回删除回执
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScopedTaskWrite"
         "204":
           description: 删除成功，响应体为空
-        "404": { $ref: "#/components/responses/NotFound" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: 未删除。将 confirmation.id 和 taskId 提交确认入口后才能执行
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  reply:
+                    type: string
+                  confirmation:
+                    $ref: "#/components/schemas/DeleteConfirmation"
+                required:
+                  - error
+                  - reply
+                  - confirmation
+  /api/tasks/{id}/delete-confirmation:
+    parameters:
+      - name: X-Task-Scope
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: 为清单上的主任务或子任务生成删除确认
+      description: 需要 X-Task-Scope。此接口只准备确认。将确认编号和原 taskId 提交到确认入口后才执行删除。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                childId:
+                  type: string
+      responses:
+        "200":
+          description: 返回删除对象和影响范围
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatReply"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/tasks/{id}/subtasks:
+    parameters:
+      - $ref: "#/components/parameters/TaskScope"
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: 新增子任务。若父任务已完成，同时恢复为待办
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  $ref: "#/components/schemas/Title"
+              required:
+                - title
+              additionalProperties: false
+      responses:
+        "201":
+          description: 变更后的父任务
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskWriteResult"
+        "400":
+          description: 无效的子任务标题
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: 找不到父任务
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: 父任务下已有同名子任务
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/tasks/{id}/subtasks/{childId}:
+    parameters:
+      - $ref: "#/components/parameters/TaskScope"
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: childId
+        in: path
+        required: true
+        schema:
+          type: string
+    patch:
+      summary: 修改指定子任务的名称或完成状态。恢复子任务时同步将父任务设为待办。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                title:
+                  $ref: "#/components/schemas/Title"
+                done:
+                  type: boolean
+              additionalProperties: false
+      responses:
+        "200":
+          description: 变更后的父任务
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskWriteResult"
+        "400":
+          description: 子任务名称或完成状态无效
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: 找不到指定子任务
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: 父任务下已有同名子任务
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    delete:
+      summary: 删除指定父任务下的一个子任务
+      responses:
+        "200":
+          description: 携带 X-Task-Scope 时返回更新后的父任务及回执
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScopedTaskWrite"
+        "204":
+          description: 删除成功
+        "404":
+          description: 找不到指定子任务
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/chat:
+    post:
+      summary: 读取完整对话并执行本轮工具，保留 reply 文本
+      parameters:
+        - $ref: "#/components/parameters/TaskScope"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                selectionId:
+                  type: string
+                  format: uuid
+                  description: 本会话仍待选择的候选编号。回复完整标题或任务编号时复用原操作。
+                messages:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    properties:
+                      role:
+                        enum:
+                          - user
+                          - assistant
+                      content:
+                        type: string
+                        minLength: 1
+                        description: 去除首尾空白后须为非空文本。
+                    required:
+                      - role
+                      - content
+                  description: 按顺序提供消息，最后一条必须由 user 发出。
+              required:
+                - messages
+      responses:
+        "200":
+          description: 文本及可选确认或回执
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatReply"
+        "400":
+          description: 无效的对话
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/confirmations/{id}:
+    parameters:
+      - $ref: "#/components/parameters/TaskScope"
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: 确认原操作中的任务身份，失效和重放返回结果说明且保持清单
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                taskId:
+                  type: string
+              required:
+                - taskId
+              additionalProperties: false
+      responses:
+        "200":
+          description: 确认结果可能包含下一级删除确认或变更回执，实际状态可从 GET /api/tasks 核对。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatReply"
+        "400":
+          description: 无效的目标编号
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    delete:
+      summary: 取消待确认操作
+      responses:
+        "204":
+          description: 确认已取消或此前已失效
+  /api/undo:
+    post:
+      summary: 通过回执撤销本会话最近一次变更
+      parameters:
+        - name: X-Task-Scope
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                id:
+                  type: string
+                  format: uuid
+              required: [id]
+      responses:
+        "200":
+          description: 撤销结果。过期、重放、冲突或范围不符时清单保持原状。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatReply"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+  /api/task-scope:
+    delete:
+      summary: 结束当前操作范围，使该范围内的候选与撤销凭据失效
+      parameters:
+        - $ref: "#/components/parameters/TaskScope"
+      responses:
+        "204":
+          description: 范围内的操作凭据已移除
 components:
+  parameters:
+    TaskScope:
+      name: X-Task-Scope
+      in: header
+      description: 页面在当前对话生成的 UUID，确认和撤销沿用发起任务操作的值。
+      schema:
+        type: string
+        format: uuid
   schemas:
+    ChangeReceipt:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        summary:
+          type: string
+        expiresAt:
+          type: integer
+          description: 失效时间，Unix 毫秒
+      required: [id, summary, expiresAt]
+    ScopedTaskWrite:
+      type: object
+      additionalProperties: false
+      description: 携带操作范围请求头时的响应。task 为更新后的任务，有实际变更时返回 change。
+      anyOf:
+        - required: [task]
+        - required: [change]
+      properties:
+        task:
+          $ref: "#/components/schemas/Task"
+        change:
+          $ref: "#/components/schemas/ChangeReceipt"
+    TaskWriteResult:
+      anyOf:
+        - $ref: "#/components/schemas/Task"
+        - $ref: "#/components/schemas/ScopedTaskWrite"
     Title:
       type: string
       description: 首尾空白会自动去除，去除后长度应为 1 至 200
@@ -81,24 +493,167 @@ components:
       maxLength: 200
     Task:
       type: object
-      required: [id, title, done]
+      required:
+        - id
+        - title
+        - done
       properties:
-        id: { type: string, format: uuid }
-        title: { $ref: "#/components/schemas/Title" }
-        done: { type: boolean }
+        id:
+          type: string
+          description: 新建任务为 UUID，保留已有清单使用的字符串标识。
+        title:
+          $ref: "#/components/schemas/Title"
+        done:
+          type: boolean
+        dueDate:
+          anyOf:
+            - type: string
+              format: date
+            - type: "null"
+          description: 日历日期。null 清除截止日。
+        priority:
+          description: 新写入的值为 high、medium、low；已有字段值按原样读取。
+          examples:
+            - high
+            - 1
+        effort:
+          description: 新写入的值为 small、medium、large；已有字段值按原样读取。
+          examples:
+            - small
+            - legacy
+        subtasks:
+          type: array
+          items:
+            $ref: "#/components/schemas/Subtask"
     Error:
       type: object
-      required: [error]
+      required:
+        - error
       properties:
-        error: { type: string }
+        error:
+          type: string
+    Subtask:
+      type: object
+      properties:
+        id:
+          type: string
+        title:
+          $ref: "#/components/schemas/Title"
+        done:
+          type: boolean
+      required:
+        - id
+        - title
+        - done
+    DeleteConfirmation:
+      type: object
+      properties:
+        kind:
+          const: delete
+        id:
+          type: string
+        taskId:
+          type: string
+        title:
+          type: string
+        pendingCount:
+          type: integer
+          minimum: 0
+        childCount:
+          type: integer
+          minimum: 0
+        childId:
+          type: string
+        parentTitle:
+          type: string
+      required:
+        - kind
+        - id
+        - taskId
+        - title
+        - pendingCount
+        - childCount
+    TaskChoice:
+      type: object
+      properties:
+        kind:
+          enum: [complete, choose_update, choose_delete]
+        id:
+          type: string
+        candidates:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              title:
+                type: string
+              done:
+                type: boolean
+              dueDate:
+                type: string
+                format: date
+            required:
+              - id
+              - title
+              - done
+      required:
+        - kind
+        - id
+        - candidates
+    ChatReply:
+      type: object
+      properties:
+        reply:
+          type: string
+        confirmation:
+          oneOf:
+            - $ref: "#/components/schemas/TaskChoice"
+            - $ref: "#/components/schemas/DeleteConfirmation"
+        change:
+          $ref: "#/components/schemas/ChangeReceipt"
+        undoProcessed:
+          const: true
+        receipt:
+          type: object
+          properties:
+            taskId:
+              type: string
+            title:
+              type: string
+            from:
+              type: string
+            to:
+              type: string
+          oneOf:
+            - properties:
+                from:
+                  const: 待办
+                to:
+                  const: 已完成
+            - properties:
+                from:
+                  const: 已完成
+                to:
+                  const: 待办
+          required:
+            - taskId
+            - title
+            - from
+            - to
+      required:
+        - reply
   responses:
     BadRequest:
       description: 请求字段无效
       content:
         application/json:
-          schema: { $ref: "#/components/schemas/Error" }
+          schema:
+            $ref: "#/components/schemas/Error"
     NotFound:
       description: 任务不存在
       content:
         application/json:
-          schema: { $ref: "#/components/schemas/Error" }
+          schema:
+            $ref: "#/components/schemas/Error"
